@@ -1340,11 +1340,11 @@
       { id: "ZONE_F0411", name: "4층 구내식당/카페", facility: "[WH01] 진위사업장", floor: "4F", dept: "총무복지팀", cycle: "월간" },
       { id: "ZONE_R0101", name: "진위연구소 실험동", facility: "[WH02] 진위연구소", floor: "1F", dept: "선행연구팀", cycle: "월간" }
     ];
-
     const DEFAULT_GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbx9L_uVneVBG-w3wsMQvv0d0MCBWQU-dEadL5Ku178LWN7fCCurZKH4Ouha3O5VOSEh/exec";
     const LEGACY_GOOGLE_SCRIPT_URLS = [
       "AKfycbzbTcTZ0BU-Y6jAb0MWjelgEWiZErWK80jUbCg58csi4Qq-28V_zmPmqmP8LTLr_kTV",
-      "AKfycbzUei-zI9cjkOx6Ags8bvTc1NyfUspgp4u_kQegV-7rss8h1KvTl1YZPxKCu3bUB-Kw"
+      "AKfycbzUei-zI9cjkOx6Ags8bvTc1NyfUspgp4u_kQegV-7rss8h1KvTl1YZPxKCu3bUB-Kw",
+      "AKfycbyehe8z0S7Zcb6UG7J4Gefus4j63nE_cXxM4f7cprnGWdJ1Ta7OzvbWRfKZpZVLN_zS"
     ];
 
     // ==================== 전역 상태 관리 ====================
@@ -1729,8 +1729,8 @@
       activeModal.checks = {};
 
       if (tpl && Array.isArray(tpl.items)) {
-        tpl.items.forEach(item => {
-          activeModal.checks[item.id] = existing?.checks?.[item.id] || "O";
+        tpl.items.forEach((item, idx) => {
+          activeModal.checks[item.id] = existing?.checks?.[item.id] || existing?.checks?.[`ITEM_${idx + 1}`] || "O";
         });
       }
 
@@ -3232,56 +3232,63 @@
         });
       }
 
-      // 2. 설비 분류 체계 마스터
+      // 2. 설비 분류 체계 마스터 (구글시트 소화기기준정보 실제 데이터 기반 자동 집계)
       const tbodyCategory = document.getElementById("masterCategoryTableBody");
       if (tbodyCategory) {
-        tbodyCategory.innerHTML = categoryHierarchyList.map(cat => {
-          const matchCount = equipMasterList.filter(e => {
-            const m = e.majorCategory || "소화설비";
-            return m === cat.major && cat.subTypes.some(sub => (e.name || "").includes(sub));
-          }).length;
-          const tpl = templateMasterList.find(t => t.id === cat.defaultTpl) || templateMasterList[0];
+        const majorMap = new Map();
+        equipMasterList.forEach(e => {
+          const major = (e.majorCategory || "미분류").trim();
+          const sub = (e.name || "미지정").trim();
+          if (!majorMap.has(major)) {
+            majorMap.set(major, { count: 0, subs: new Map() });
+          }
+          const entry = majorMap.get(major);
+          entry.count++;
+          entry.subs.set(sub, (entry.subs.get(sub) || 0) + 1);
+        });
 
-          return `
-            <tr class="hover:bg-slate-50">
-              <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">${cat.major}</span></td>
-              <td class="p-2.5 font-bold text-slate-900">${cat.name}</td>
-              <td class="p-2.5">
-                <div class="flex flex-wrap gap-1 max-w-sm">
-                  ${cat.subTypes.map(st => `
-                    <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold border border-slate-200">
-                      <span>${st}</span>
-                    </span>
-                  `).join('')}
-                </div>
-              </td>
-              <td class="p-2.5 text-indigo-600 font-semibold">${tpl ? tpl.name : '-'}</td>
-              <td class="p-2.5 font-mono font-bold text-slate-700">${matchCount}대</td>
-              <td class="p-2.5 text-center whitespace-nowrap">
-                <button type="button" class="btn-edit-category-group text-indigo-600 hover:underline font-bold mr-2 cursor-pointer" data-id="${cat.id}">그룹수정</button>
-                <button type="button" class="btn-delete-category-group text-rose-600 hover:underline font-bold cursor-pointer" data-id="${cat.id}">삭제</button>
-              </td>
+        const majorEntries = Array.from(majorMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'ko'));
+
+        if (majorEntries.length === 0) {
+          tbodyCategory.innerHTML = `
+            <tr>
+              <td colspan="4" class="p-6 text-center text-slate-400 font-semibold">구글시트에서 불러온 설비 기준정보가 없습니다.</td>
             </tr>
           `;
-        }).join('');
+        } else {
+          tbodyCategory.innerHTML = majorEntries.map(([major, info]) => {
+            const subEntries = Array.from(info.subs.entries()).sort((a, b) => a[0].localeCompare(b[0], 'ko'));
+            const linkedTpls = [...new Set(
+              subEntries.map(([subName]) => {
+                const sampleEquip = equipMasterList.find(e => (e.majorCategory || "미분류").trim() === major && (e.name || "미지정").trim() === subName);
+                const tpl = getTemplateForEquip(sampleEquip);
+                return tpl ? tpl.name : "미연결";
+              })
+            )];
 
-        tbodyCategory.querySelectorAll(".btn-edit-category-group").forEach(btn => {
-          btn.addEventListener("click", () => openCategoryEditModal(btn.getAttribute("data-id")));
-        });
-
-        tbodyCategory.querySelectorAll(".btn-delete-category-group").forEach(btn => {
-          btn.addEventListener("click", async () => {
-            const id = btn.getAttribute("data-id");
-            const ok = await showCustomDialog({ title: "분류 그룹 삭제", message: "해당 분류 그룹 전체를 삭제하시겠습니까?" });
-            if (ok) {
-              categoryHierarchyList = categoryHierarchyList.filter(c => c.id !== id);
-              saveCategoryMaster();
-              populateEquipDropdownFilters();
-              renderMasterViews();
-              showToast("분류 그룹이 삭제되었습니다.");
-            }
-          });
-        });
+            return `
+              <tr class="hover:bg-slate-50">
+                <td class="p-2.5"><span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">${major}</span></td>
+                <td class="p-2.5">
+                  <div class="flex flex-wrap gap-1 max-w-md">
+                    ${subEntries.map(([st, cnt]) => `
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold border border-slate-200">
+                        <span>${st}</span>
+                        <span class="text-rose-600 font-mono font-bold">${cnt}</span>
+                      </span>
+                    `).join('')}
+                  </div>
+                </td>
+                <td class="p-2.5 font-mono font-bold text-slate-800 whitespace-nowrap">${info.count}대</td>
+                <td class="p-2.5">
+                  <div class="flex flex-wrap gap-1">
+                    ${linkedTpls.map(tName => `<span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[11px] font-bold border border-indigo-200">${tName}</span>`).join('')}
+                  </div>
+                </td>
+              </tr>
+            `;
+          }).join('');
+        }
       }
 
       // 3. Zone 부서 매핑
@@ -3350,7 +3357,7 @@
       const tplContainer = document.getElementById("masterTplContainer");
       if (tplContainer) {
         tplContainer.innerHTML = templateMasterList.map(tpl => {
-          const assignedEquips = equipMasterList.filter(e => e.templateId === tpl.id).length;
+          const assignedEquips = equipMasterList.filter(e => getTemplateForEquip(e)?.id === tpl.id).length;
           const subTypeList = tpl.appliedSubTypes || [];
 
           return `
@@ -3497,10 +3504,9 @@
       if (!subContainer) return;
 
       const allSubTypes = [...new Set([
-        ...categoryHierarchyList.flatMap(c => c.subTypes || []),
-        ...equipMasterList.map(e => e.name),
+        ...equipMasterList.map(e => (e.name || "").trim()),
         ...currentTplAppliedSubTypes
-      ])].filter(Boolean);
+      ])].filter(Boolean).sort((a, b) => a.localeCompare(b, 'ko'));
 
       if (allSubTypes.length === 0) {
         subContainer.innerHTML = `<span class="text-slate-400 text-[11px]">등록된 설비 종류가 없습니다. 직접 입력하여 추가하세요.</span>`;
@@ -4137,6 +4143,12 @@
     document.getElementById("btnFetchTemplatesFromGoogle")?.addEventListener("click", () => syncTemplatesFromGoogleSheets(false));
     document.getElementById("btnPushTemplatesToGoogle")?.addEventListener("click", () => syncTemplatesToGoogleSheets(false));
     document.getElementById("btnRefreshCategoriesFromSheet")?.addEventListener("click", () => performAutoCloudSync(true));
+
+    // 상단 대시보드 상태 필터 버튼 (양호 / 이상 / 미점검)
+    document.getElementById("btnFilterPass")?.addEventListener("click", () => toggleStatusFilter("PASS"));
+    document.getElementById("btnFilterIssue")?.addEventListener("click", () => toggleStatusFilter("ISSUE"));
+    document.getElementById("btnFilterPending")?.addEventListener("click", () => toggleStatusFilter("PENDING"));
+
     document.getElementById("btnEquipResetFilter")?.addEventListener("click", () => {
       selectedArea = "";
       selectedStatusFilter = "";
